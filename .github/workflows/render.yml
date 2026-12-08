@@ -1,0 +1,77 @@
+name: render-corrupted-blood
+
+on:
+  workflow_dispatch:
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3, 4, 5, 6, 7]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Unpack project
+        run: |
+          set -e
+          Z=""
+          for f in project.zip files.zip; do if [ -f "$f" ]; then Z="$f"; break; fi; done
+          if [ -z "$Z" ]; then echo "tidak ada project.zip atau files.zip"; ls; exit 1; fi
+          mkdir -p proj
+          unzip -q "$Z" -d proj
+          if [ -f proj/project.zip ]; then mkdir proj_inner; unzip -q proj/project.zip -d proj_inner; rm -rf proj; mv proj_inner proj; fi
+          test -f proj/package.json
+      - name: System libraries for Chrome
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y libnss3 libdbus-1-3 libatk1.0-0 libgbm-dev libasound2t64 libxrandr2 libxkbcommon-dev libxfixes3 libxcomposite1 libxdamage1 libatk-bridge2.0-0 libpango-1.0-0 libcairo2 libcups2
+      - name: Install dependencies
+        working-directory: proj
+        run: npm ci --no-audit --no-fund
+      - name: Render this part
+        working-directory: proj
+        run: |
+          TOTAL=2034
+          SIZE=$(( (TOTAL + 7) / 8 ))
+          A=$(( ${{ matrix.part }} * SIZE ))
+          B=$(( A + SIZE - 1 ))
+          if [ $B -ge $TOTAL ]; then B=$(( TOTAL - 1 )); fi
+          echo "part ${{ matrix.part }}: frames $A-$B"
+          npx remotion render src/index.ts PlagueShort out/part_${{ matrix.part }}.mp4 --frames=$A-$B --muted --codec=h264 --crf=16 --gl=swangle --concurrency=4 --timeout=240000
+      - uses: actions/upload-artifact@v4
+        with:
+          name: part-${{ matrix.part }}
+          path: proj/out/part_${{ matrix.part }}.mp4
+          retention-days: 3
+
+  join:
+    needs: render
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: part-*
+          merge-multiple: true
+          path: parts
+      - name: Join the parts and add the audio
+        run: |
+          set -e
+          Z=""
+          for f in project.zip files.zip; do if [ -f "$f" ]; then Z="$f"; break; fi; done
+          mkdir -p proj
+          unzip -q "$Z" -d proj
+          if [ -f proj/project.zip ]; then mkdir proj_inner; unzip -q proj/project.zip -d proj_inner; rm -rf proj; mv proj_inner proj; fi
+          cp proj/public/plague_mix.wav .
+          for i in 0 1 2 3 4 5 6 7; do echo "file 'parts/part_$i.mp4'" >> list.txt; done
+          ffmpeg -y -f concat -safe 0 -i list.txt -i plague_mix.wav -map 0:v -map 1:a -c:v copy -c:a aac -b:a 192k -movflags +faststart corrupted-blood-final.mp4
+          ffprobe -v error -show_entries format=duration -of csv=p=0 corrupted-blood-final.mp4
+      - uses: actions/upload-artifact@v4
+        with:
+          name: corrupted-blood-final
+          path: corrupted-blood-final.mp4
